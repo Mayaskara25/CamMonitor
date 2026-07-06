@@ -1,0 +1,354 @@
+# Video Analytics Engine (VAE) Issues Report
+
+## Summary
+
+This report contains a comprehensive analysis of the Video Analytics Engine codebase based on exploration of all Python files.
+
+## 1. CRITICAL Issues (Must Fix)
+
+### C1. CORS Allows All Origins with Credentials -- Security Risk
+**File:** `/home/mayaskara/projects/Video/vae/api/app.py:30-36`
+
+`allow_origins=["*"]` combined with `allow_credentials=True` is a dangerous CORS misconfiguration. In browsers, `Access-Control-Allow-Origin: *` with credentials is technically rejected by browsers, but the intent signals no origin restrictions. This should be explicitly locked down even for internal tools.
+
+**Fix:** Use an explicit allowlist read from environment or config. At minimum, remove `allow_credentials=True` if using wildcard origins, or replace `["*"]` with the actual dashboard origin (e.g., `["http://localhost:8000"]`).
+
+---
+
+### C2. Database Connection Per Operation -- No Connection Pooling
+**File:** `/home/mayaskara/projects/Video/vae/store/event_store.py:10,29,75` and `/home/mayaskara/projects/Video/vae/api/routes/events.py:32`
+
+Every `insert()` and `query()` call opens a **brand new** `aiosqlite.connect()` connection and closes it. Under load with multiple cameras, this creates excessive SQLite open/close churn. The `get_event_by_id` route (events.py:32) bypasses the EventStore entirely and opens its own raw connection, violating the single-responsibility principle.
+
+Additionally, SQLite connections opened in the pipeline thread via `asyncio.run_coroutine_threadsafe` each open a new connection for every single event insert (pipeline.py:123-127).
+
+**Fix:** Maintain a single `aiosqlite` connection (or a small pool) as an instance attribute of `EventStore`. Initialize it in `init_db()` and close it in a `shutdown()` method called during lifespan teardown. Refactor `get_event_by_id` to use `EventStore` methods instead of raw SQL.
+
+---
+
+### C3. No Logging Configuration -- Logs May Be Silent
+**File:** `/home/mayaskara/projects/Video/app.py:1-10` and all `vae/` modules
+
+The app reads `LOG_LEVEL` from `.env` but **never configures it**. `app.py` only passes `log_level="info"` to `uvicorn.run()`, which only affects uvicorn's own logger. All the `logging.getLogger("vae.*")` loggers in `pipeline.py`, `engine.py`, `rtsp.py` are never configured and will produce no output unless the root logger happens to be configured.
+
+**Fix:** Add logging configuration in `app.py` (or `vae/api/app.py` lifespan):
+```python
+import logging
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "info").upper(),
+    format="%(asctime)s %(name)s %(levelname)s %(message)s"
+)
+```
+
+---
+
+### C4. Event Dataclass Used as Shared Internal and API Contract
+**File:** `/home/mayaskara/projects/Video/vae/rules/rule_engine.py:12-19` and `/home/mayaskara/projects/Video/vae/store/event_store.py:28`
+
+The `Event` dataclass defined in the rule engine is imported directly by the event store and used as both the domain model and the persistence contract. This creates tight coupling -- any change to the rule engine's Event ripples through the store and API. The store also directly references `event.camera_id`, `event.event_type`, etc., meaning the store is coupled to the rule engine's data model.
+
+**Fix:** Create a separate `vae/models.py` (or `vae/domain.py`) with shared domain models (`Event`, `TrackedObject`). Have the rule engine, store, and API import from this shared location. Keep Pydantic models in `api/models.py` as they are (for wire format).
+
+---
+
+## 2. IMPORTANT Improvements (Should Fix)
+
+### I1. Source Factory Logic Duplicated Across Three Files
+**Files:** `/home/mayaskara/projects/Video/vae/engine.py:48-57` and `/home/mayaskara/projects/Video/vae/api/routes/cameras.py:42-57`
+
+The `source_type -> source class` mapping is copy-pasted identically in `AnalyticsEngine.start()` and in the `start_camera` route handler. This violates DRY and means any new source type must be added in two places.
+
+**Fix:** Extract a factory function:
+```python
+# vae/input/factory.py
+def create_source(camera_id: str, source_type: str, source_value) -> FrameSource:
+    if source_type == "webcam":
+        return WebcamSource(camera_id, int(source_value))
+    elif source_type == "file":
+        return FileSource(camera_id, str(source_value))
+    elif source_type == "rtsp":
+        return RTSPSource(camera_id, str(source_value))
+    raise ValueError(f"Unknown source type: {source_type}")
+```
+
+---
+
+### I2. No Config Validation on Startup
+**Files:** `/home/mayaskara/projects/Video/vae/engine.py:33-37` and `/home/mayaskara/projects/Video/config/cameras.yaml`
+
+The YAML config is loaded with `yaml.safe_load()` and consumed directly. There is no schema validation. If a zone has `< 3` polygon vertices, it silently becomes `None` in ZoneManager. If a rule references a nonexistent `zone_id`, it silently does nothing. If `source_value` for a webcam is not an integer, it will crash at runtime with a confusing error.
+
+**Fix:** Add a validation step in `AnalyticsEngine.start()` (or a dedicated config validator) that:
+- Validates `source_type` is one of `webcam`, `file`, `rtsp`
+- Validates `source_value` types (int for webcam, str for file/rtsp)
+- Validates zone polygons have >= 3 vertices
+- Validates rule `zone_id` references exist in the camera's zone list
+- Validates `threshold_seconds` is positive for loitering rules
+
+---
+
+### I3. RTSP Reconnect Has No Backoff or Retry Limit
+**File:** `/home/mayaskara/projects/Video/vae/input/rtsp.py:34-40`
+
+On RTSP read failure, `RTSPSource.read()` sleeps 1 second and calls `self.open()`. If the camera is permanently down, this creates an infinite reconnect loop at ~1 Hz, flooding logs and consuming CPU. There is no exponential backoff, no maximum retry count, and no circuit breaker.
+
+**Fix:** Add exponential backoff (1s, 2s, 4s, max 30s) and a maximum retry counter. After N consecutive failures (e.g., 10), log a warning and stop attempting reconnects until the source is explicitly restarted.
+
+---
+
+### I4. Thread Safety Issue in Pipeline `_latest_annotated_frame_bytes`
+**File:** `/home/mayaskara/projects/Video/vae/pipeline.py:56-57,131-134`
+
+`_latest_annotated_frame_bytes` is protected by `_frame_lock` for reads (line 84-85) and writes (line 133-134). However, the reference assignment `self._latest_annotated_frame_bytes = jpeg_bytes.tobytes()` is read without a lock in the pipeline's `_run_loop` (which runs in a background thread). While CPython's GIL makes simple attribute assignment atomic in practice, this is not guaranteed by the Python specification and is fragile.
+
+Additionally, in `stream.py`, both the MJPEG generator (line 16) and WebSocket handler (line 39) call `pipeline.get_latest_frame()` which uses the lock, but they poll at 25 FPS (40ms sleep) creating unnecessary contention.
+
+**Fix:** Consider using a `threading.Event` or `asyncio.Event` to signal when a new frame is available instead of polling. Or use an `asyncio.Queue(maxsize=1)` as the PLAN.md originally specified.
+
+---
+
+### I5. No Graceful Degradation for Missing UI Directory
+**File:** `/home/mayaskara/projects/Video/vae/api/app.py:46-48`
+
+If `vae/ui/` does not exist, the UI mount is silently skipped. This is fine for production, but the README promises a dashboard at `/ui/`. There is no warning logged, making it confusing when the dashboard is not available.
+
+---
+
+### I6. `_annotate_frame` Creates Full Frame Copy Every Frame
+**File:** `/home/mayaskara/projects/Video/vae/pipeline.py:146`
+
+`draw_frame = frame.copy()` duplicates the entire numpy array every frame. For a 1920x1080 frame, this is ~6MB of memory allocation and copy per frame (at 25 FPS, ~150 MB/s of pure copy traffic).
+
+**Fix:** Either annotate in-place on the original frame (acceptable since the original is discarded), or use a pre-allocated buffer that gets reused across frames.
+
+---
+
+### I7. `app.py` Uses Deprecated `LOG_LEVEL` Argument
+**File:** `/home/mayaskara/projects/Video/app.py:10`
+
+`uvicorn.run(..., log_level="info")` hardcodes the log level to `"info"` instead of reading from the `LOG_LEVEL` environment variable that the user can set.
+
+---
+
+### I8. WebSocket and MJPEG Endpoints Silently Swallow Exceptions
+**File:** `/home/mayaskara/projects/Video/vae/api/routes/stream.py:44-47`
+
+```python
+except WebSocketDisconnect:
+    pass
+except Exception:
+    pass
+```
+
+The bare `except Exception: pass` on line 46-47 silently discards all errors including `RuntimeError`, `ConnectionResetError`, and other unexpected failures. This makes debugging WebSocket issues nearly impossible.
+
+**Fix:** At minimum log the exception:
+```python
+except Exception as e:
+    logger.warning(f"WebSocket error for camera {camera_id}: {e}")
+```
+
+---
+
+### I9. `import os` Inside `CameraPipeline.__init__`
+**File:** `/home/mayaskara/projects/Video/vae/pipeline.py:47`
+
+`import os` is placed inside `__init__` (acknowledged as Bug #8 in issues.txt). This runs the import machinery on every pipeline instantiation. While trivial in cost, it signals a design issue -- environment configuration should be handled at a higher level and injected, not read from globals inside constructors.
+
+**Fix:** Pass model configuration (model_path, confidence, iou, device) as parameters to `CameraPipeline.__init__()` instead of reading from `os.getenv()`. This makes the pipeline testable without environment manipulation.
+
+---
+
+### I10. Missing `__init__.py` in `detection/` Package -- Dead Package
+**File:** `/home/mayaskara/projects/Video/vae/detection/__init__.py`
+
+The `detection/` package exists with only an `__init__.py` comment. The `detector.py` was deleted (per Bug #1 resolution in issues.txt) but the package directory remains. This is dead code that should be removed.
+
+---
+
+### I11. No `.gitignore` File
+**Files:** `.env`, `events.db`, `.pytest_cache/`, `.venv/` are all present in the working directory with no `.gitignore`. If this repo is ever initialized with git, credentials (`.env`) and runtime data (`events.db`) would be committed.
+
+---
+
+## 3. Nice-to-Have Enhancements (Could Fix)
+
+### N1. Rule Engine Linear Scan for Rule Matching
+**File:** `/home/mayaskara/projects/Video/vae/rules/rule_engine.py:63,78,95`
+
+For every zone enter/exit event, the code does `any(r.type == 'zone_enter' and r.zone_id == zone_id for r in self.rules)` -- a linear scan of all rules. With many rules per camera, this is O(n) per zone per frame.
+
+**Fix:** Pre-index rules in `__init__` as a `dict` mapping `(type, zone_id)` to `True`.
+
+---
+
+### N2. Stale Track Cleanup is O(n*m)
+**File:** `/home/mayaskara/projects/Video/vae/rules/rule_engine.py:41-47`
+
+Cleaning up stale tracks iterates over all entry_times keys for each stale track_id. This is O(stale_tracks * total_entry_times). With many tracked people, this could become noticeable.
+
+**Fix:** Use a `dict[track_id, set[zone_id]]` index for faster cleanup.
+
+---
+
+### N3. No Pydantic Model Validation for Event Wire Format
+**File:** `/home/mayaskara/projects/Video/vae/api/models.py:12-20`
+
+`EventResponse` uses `metadata: Dict[str, Any]` which allows arbitrary data. The `person_id` is `Optional[int]` but in practice it is always set. No field validators exist.
+
+---
+
+### N4. No Test for API Start/Stop Camera Endpoints
+**File:** `/home/mayaskara/projects/Video/tests/test_api.py`
+
+The test file only tests health, list cameras, and event query. The `POST /cameras/{id}/start` and `POST /cameras/{id}/stop` endpoints have no test coverage. The `GET /events/{id}` endpoint also has no test.
+
+---
+
+### N5. No Test for Pipeline, Engine, or RTSP Source
+**Files:** `/home/mayaskara/projects/Video/tests/`
+
+There are no tests for:
+- `CameraPipeline` (the core processing loop)
+- `AnalyticsEngine` (lifecycle management)
+- `RTSPSource` (reconnect logic)
+- `WebcamSource` or `FileSource`
+- Frame annotation logic
+- Edge cases like empty frames, zero-confidence detections, malformed config
+
+---
+
+### N6. No Integration Test for WebSocket or MJPEG Streams
+**File:** `/home/mayaskara/projects/Video/tests/`
+
+The WebSocket and MJPEG endpoints are untested. These are critical for the dashboard functionality.
+
+---
+
+### N7. URL-encoded RTSP Credentials Visible in Logs
+**File:** `/home/mayaskara/projects/Video/vae/input/rtsp.py:27`
+
+`RuntimeError(f"Failed to open RTSP stream {self._rtsp_url}...")` logs the full RTSP URL, which typically contains `username:password@host`. This is a credential leak in log files.
+
+**Fix:** Mask credentials in the URL before logging:
+```python
+import re
+safe_url = re.sub(r'://([^:]+):([^@]+)@', r'://\1:***@', self._rtsp_url)
+```
+
+---
+
+### N8. `app.js` Creates Object URLs That Are Never Revoked
+**File:** `/home/mayaskara/projects/Video/vae/ui/app.js:88-93`
+
+Every WebSocket message creates a `URL.createObjectURL(blob)` but never calls `URL.revokeObjectURL()`. Over time, this leaks memory in the browser.
+
+**Fix:** Revoke the previous URL before creating a new one:
+```javascript
+let lastObjectUrl = null;
+// In onmessage:
+if (lastObjectUrl) URL.revokeObjectURL(lastObjectUrl);
+lastObjectUrl = URL.createObjectURL(blob);
+```
+
+---
+
+### N9. External Google Fonts Dependency
+**File:** `/home/mayaskara/projects/Video/vae/ui/index.html:7-9`
+
+The dashboard loads fonts from Google Fonts CDN. The README says "no external CDN" (line 579). This contradicts the claim and adds an external dependency that breaks in air-gapped environments.
+
+---
+
+### N10. Hardcoded Camera Select Option in HTML
+**File:** `/home/mayaskara/projects/Video/vae/ui/index.html:70`
+
+```html
+<option value="cam_01">Entrance (cam_01)</option>
+```
+
+This is hardcoded and immediately overwritten by `app.js:loadCameras()`, but creates a brief flash of incorrect content.
+
+---
+
+### N11. No Rate Limiting on API Endpoints
+**Files:** `/home/mayaskara/projects/Video/vae/api/routes/`
+
+No rate limiting is configured. The `GET /events` endpoint with `limit=1000` could return large result sets. The camera start/stop endpoints could be abused to repeatedly create and destroy pipelines.
+
+---
+
+### N12. `events.db` File Committed to Repository
+**File:** `/home/mayaskara/projects/Video/events.db`
+
+A SQLite database file exists in the project root. This is runtime data that should not be in the repository.
+
+---
+
+### N13. No Pydantic v2 Migration
+**File:** `/home/mayaskara/projects/Video/pyproject.toml:9`
+
+`fastapi>=0.111` implies Pydantic v2, but the models in `api/models.py` use `BaseModel` without `model_config` or v2-specific features. This works via compatibility layer but should be updated.
+
+---
+
+## 4. Missing Features from README vs Implementation
+
+| README Promise | Status | Gap |
+|---|---|---|
+| Person Detection | Implemented via `ByteTracker.update()` with `model.track()` | Detection + tracking combined; no standalone detector (by design) |
+| Zone enter/exit/loitering rules | Implemented in `rule_engine.py` | Working correctly |
+| SQLite event persistence | Implemented in `event_store.py` | Working, but no connection pooling |
+| REST API (`/api/v1/cameras`, `/api/v1/events`) | Implemented | Missing: event by ID test, start/stop tests |
+| WebSocket streaming (`/ws/{camera_id}`) | Implemented | Working |
+| MJPEG streaming (`/stream/{camera_id}`) | Implemented | Working |
+| Debug dashboard (`/ui/`) | Implemented | Contradicts "no external CDN" claim |
+| RTSP auto-reconnect | Implemented | No backoff/retry limits |
+| Health check (`/health`) | Implemented | Working |
+| OpenAPI docs (`/docs`) | Auto-generated by FastAPI | Working |
+| Event webhooks | NOT implemented | Listed as "planned" in README |
+| MQTT integration | NOT implemented | Listed as "planned" in README |
+| Multi-zone complex rules (AND/OR) | NOT implemented | Listed as "planned" in README |
+
+---
+
+## 5. Summary of Priority Actions
+
+**Immediate (Critical):**
+1. Fix CORS configuration (C1)
+2. Add logging configuration (C3)
+3. Add `.gitignore` (N11)
+4. Remove `events.db` from project root (N12)
+
+**Short-term (Important):**
+5. Extract source factory to eliminate duplication (I1)
+6. Add config validation on startup (I2)
+7. Add RTSP reconnect backoff (I3)
+8. Fix bare `except` in WebSocket handler (I8)
+9. Mask RTSP credentials in logs (N7)
+10. Move `import os` and env reads out of `CameraPipeline.__init__` (I9)
+
+**Medium-term (Improvements):**
+11. Refactor Event dataclass out of rule_engine into shared models (C4)
+12. Add persistent DB connection (C2)
+13. Reuse frame buffer in `_annotate_frame` (I6)
+14. Add missing test coverage: start/stop, event-by-ID, WebSocket, pipeline (N4, N5, N6)
+15. Remove empty `detection/` package (I10)
+16. Fix `app.js` memory leak from revoked ObjectURLs (N8)
+
+## Files to Fix
+
+Critical/Important files to review:
+- vae/api/app.py (CORS, logging, UI mount)
+- vae/store/event_store.py (DB connection)
+- vae/api/routes/events.py (get_event_by_id bypass)
+- vae/engine.py (source factory duplication, config validation)
+- vae/api/routes/cameras.py (source factory duplication)
+- vae/input/rtsp.py (reconnect backoff, credentials logging)
+- vae/pipeline.py (frame copy, import os)
+- vae/rules/rule_engine.py (linear scan, stale track cleanup)
+- vae/api/models.py (pydantic v2 migration)
+- vae/detection/ (dead package)
+- vae/ui/app.js (memory leak)
+- vae/ui/index.html (Google fonts, hardcoded option)
+- app.py (LOG_LEVEL argument)

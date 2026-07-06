@@ -1,0 +1,16 @@
+# scripts/vae.service
+[Unit]
+Description=Video Analytics Engine
+After=network.target
+
+[Service]
+Type=simple
+User=vae
+WorkingDirectory=/opt/video-analytics
+ExecStart=/opt/video-analytics/.venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+EnvironmentFile=/opt/video-analytics/.env
+
+[Install]
+WantedBy=multi-user.target

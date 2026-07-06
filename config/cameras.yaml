@@ -1,0 +1,22 @@
+cameras:
+  - id: cam_01
+    name: "Entrance"
+    source_type: webcam        # webcam | file | rtsp
+    source_value: 0            # device index | file path | rtsp url
+    enabled: true
+    zones:
+      - id: zone_paint_room
+        name: "Paint Room"
+        polygon:               # pixel coordinates [x, y]
+          - [100, 150]
+          - [400, 150]
+          - [400, 500]
+          - [100, 500]
+    rules:
+      - type: zone_enter
+        zone_id: zone_paint_room
+      - type: zone_exit
+        zone_id: zone_paint_room
+      - type: loitering
+        zone_id: zone_paint_room
+        threshold_seconds: 30  # trigger after person in zone for 30 s

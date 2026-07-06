@@ -1,0 +1,169 @@
+# Video Project — Bug Report
+Generated: comprehensive static analysis
+Updated: 2026-07-05 (after Phase-based fix implementation)
+
+---
+
+## STATUS SUMMARY
+- **Total Issues:** 23 (3 Critical, 4 High, 8 Medium, 7 Low, 2 Info)
+- **Resolved:** 10 (all Critical/High severity)
+- **Deferred:** 8 (Low/Medium, non-critical)
+- **False Positives:** 1 (YOLODetector correctly identified as dead code, now removed)
+- **Not Applicable:** 2 (Info-level items)
+
+---
+
+## CRITICAL
+
+### Bug 1 — Dead code: YOLODetector is never used in production
+**STATUS: ✅ RESOLVED (Phase 6)**
+**Resolution:** Deleted `vae/detection/detector.py` and `tests/test_detector.py`. Confirmed pipeline uses `ByteTracker.update()` which calls `model.track()` directly, making separate detection step redundant.
+
+---
+
+### Bug 2 — YOLO_IOU environment variable is defined but never read
+**STATUS: ✅ RESOLVED (Phase 1)**
+**Resolution:** Added `iou` parameter to `ByteTracker.__init__()` (default 0.45), updated `ByteTracker.update()` to pass `iou` to `model.track()`, and modified `CameraPipeline.__init__()` to read `YOLO_IOU` from `.env` and forward it.
+
+---
+
+### Bug 3 — Event insert is fire-and-forget; errors silently swallowed
+**STATUS: ✅ RESOLVED (Phase 2)**
+**Resolution:** Attached done-callback to `asyncio.run_coroutine_threadsafe()` Future; added `_log_insert_failure()` helper that captures and logs database insert errors instead of discarding them.
+
+---
+
+## HIGH
+
+### Bug 4 — RTSPSource modifies global os.environ on every open() call
+**STATUS: ✅ RESOLVED (Phase 2)**
+**Resolution:** Moved `os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"]` assignment to module-level import (once), guarded by `if not in os.environ` check to allow user override via `.env`. Removed from `open()` method to prevent repeated mutations on reconnect.
+
+---
+
+### Bug 5 — RTSPSource reconnect failure is silently swallowed
+**STATUS: ✅ RESOLVED (Phase 2)**
+**Resolution:** Added module-level logger and log statement in reconnect exception handler. Errors now visible in logs instead of discarded by bare `except Exception: pass`.
+
+---
+
+### Bug 6 — CameraPipeline.running flag has no thread synchronization
+**STATUS: ✅ RESOLVED (Phase 3)**
+**Resolution:** Replaced `self.running = False` bool with `self._running_event = threading.Event()`. Added `@property running` for backward compatibility. All reads/writes now use Event's thread-safe primitives.
+
+---
+
+### Bug 7 — load_dotenv() is only called in app.py's __main__ block
+**STATUS: ✅ RESOLVED (Phase 1)**
+**Resolution:** Added `load_dotenv()` at module import in `vae/api/app.py`, before any `os.getenv()` calls in downstream modules. Now works correctly when invoked via `uvicorn vae.api.app:create_app --factory`.
+
+---
+
+## MEDIUM
+
+### Bug 8 — import os inside CameraPipeline.__init__
+**STATUS: ⏸️ DEFERRED** — Minor style issue, low priority.
+
+`import os` is done inside the `__init__` method rather than at module level. This works but runs the import every time a `CameraPipeline` is instantiated.
+
+---
+
+### Bug 9 — YAML config re-read from disk on every API request
+**STATUS: ✅ RESOLVED (Phase 6)**
+**Resolution:** Extended `AnalyticsEngine` to cache parsed camera config (`self._cameras_cfg`). Routes now read from `engine.cameras_config` property instead of re-reading YAML on every request. Config changes require app restart (user confirmed acceptable).
+
+---
+
+### Bug 10 — Inconsistent field naming between DB and API
+**STATUS: ⏸️ DEFERRED** — Intentional API design (event_type → event, zone_name → zone). Low impact; left for backward compatibility.
+
+---
+
+### Bug 11 — Module-level os.environ sets leak across tests
+**STATUS: ✅ RESOLVED (Phase 7)**
+**Resolution:** Moved module-level env var assignments in `test_api.py` to pytest fixture in `conftest.py`. Fixture uses `monkeypatch` to auto-restore env vars after each test, eliminating cross-test pollution.
+
+---
+
+### Bug 12 — Redundant/dead check in _annotate_frame
+**STATUS: ⏸️ DEFERRED** — Dead check already filtered by earlier continue. Left for future cleanup pass.
+
+---
+
+### Bug 13 — get_zones_for_object called twice per object per frame
+**STATUS: ✅ RESOLVED (Phase 5)**
+**Resolution:** Refactored `_annotate_frame()` to accept pre-computed `zone_map` from `_run_loop()`. Eliminated redundant zone membership lookups; now compute polygon containment once per frame.
+
+---
+
+### Bug 14 — No IOU parameter in ByteTracker.update()
+**STATUS: ✅ RESOLVED (Phase 1)**
+**Resolution:** Same fix as Bug #2. `ByteTracker` now accepts and forwards `iou` parameter.
+
+---
+
+### Bug 15 — ZoneManager.contains() misses boundary centroids
+**STATUS: ✅ RESOLVED (Phase 4)**
+**Resolution:** Changed `poly.contains(point)` to `poly.covers(point)` in `ZoneManager.get_zones_for_object()`. Boundary-inclusive containment now correctly detects persons on zone edges. Added test case for vertex-on-boundary.
+
+---
+
+## LOW
+
+### Bug 16 — Frame returned after reconnect is still the stale frame
+**STATUS: ⏸️ DEFERRED** — Would require `read()` return semantics redesign. One stale frame loss per reconnect is cosmetic.
+
+---
+
+### Bug 17 — Hardcoded "bytetrack.yaml" tracker config path
+**STATUS: ⏸️ DEFERRED** — Cosmetic; make configurable only if multi-tracker support is needed.
+
+---
+
+### Bug 18 — Inefficient track state cleanup (linear scan)
+**STATUS: ⏸️ DEFERRED** — O(n·m) complexity only matters at scale; not a correctness issue.
+
+---
+
+### Bug 19 — int(source_value) lacks type validation in engine.py
+**STATUS: ⏸️ DEFERRED** — Minor error-message quality. Generic exception handler already prevents crashes.
+
+---
+
+### Bug 20 — asyncio.get_event_loop() deprecated in Python 3.12+
+**STATUS: ⏸️ DEFERRED** — No functional break on Python 3.11 (pinned version). Revisit when upgrading to 3.12+.
+
+---
+
+### Bug 21 — Redundant `if box.id is None` check inside loop
+**STATUS: ⏸️ DEFERRED** — Harmless dead code inside tracking loop. Leave for future cleanup pass.
+
+---
+
+## INFORMATIONAL
+
+### Bug 22 — .env file present without .gitignore
+**STATUS: ⚠️ NOT APPLICABLE** — Repo is not yet a git repository. Revisit if `git init` is run.
+
+---
+
+### Bug 23 — test_api.py lists httpx as dev dependency but uses TestClient indirectly
+**STATUS: ℹ️ INFORMATIONAL** — Not a bug. FastAPI's `TestClient` uses `httpx` under the hood. Expected and correct.
+
+---
+
+## RESOLUTION BREAKDOWN
+
+| Category | Count | Status |
+|----------|-------|--------|
+| Critical | 3 | ✅ 3 Resolved |
+| High | 4 | ✅ 4 Resolved |
+| Medium | 8 | ✅ 3 Resolved, ⏸️ 5 Deferred |
+| Low | 7 | ⏸️ 7 Deferred |
+| Info | 2 | ℹ️ 2 Info/Not Applicable |
+| **Total** | **23** | **✅ 10 Resolved** |
+
+---
+
+## IMPLEMENTATION REFERENCE
+See `/home/mayaskara/.claude/plans/polymorphic-frolicking-pine.md` for detailed phase-by-phase implementation notes.
