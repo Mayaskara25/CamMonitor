@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 import asyncio
+import logging
+
+logger = logging.getLogger("vae.api.stream")
 
 router = APIRouter()
 
@@ -43,5 +46,5 @@ async def websocket_endpoint(websocket: WebSocket, camera_id: str):
             await asyncio.sleep(0.04)
     except WebSocketDisconnect:
         pass
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(f"WebSocket error for camera {camera_id}: {e}")

@@ -87,3 +87,25 @@ def test_api_endpoints(mock_yolo_class, test_config):
         assert events_list[0]["camera_id"] == "cam_test"
         assert events_list[0]["event"] == "zone_enter"
         assert events_list[0]["person_id"] == 99
+
+        event_id = events_list[0]["id"]
+        response = client.get(f"/api/v1/events/{event_id}")
+        assert response.status_code == 200
+        assert response.json()["id"] == event_id
+
+        response = client.get("/api/v1/events/999999")
+        assert response.status_code == 404
+
+        response = client.post("/api/v1/cameras/does_not_exist/start")
+        assert response.status_code == 404
+
+        # cam_test's source (dummy.mp4) doesn't exist, so the pipeline thread
+        # fails to open it almost immediately - only the request/response
+        # contract is asserted here, not the exact running state (racy).
+        response = client.post("/api/v1/cameras/cam_test/start")
+        assert response.status_code == 200
+        assert response.json()["status"] in ("started", "already running")
+
+        response = client.post("/api/v1/cameras/cam_test/stop")
+        assert response.status_code == 200
+        assert response.json()["status"] in ("stopped", "not running")

@@ -575,10 +575,18 @@ The debug dashboard provides a visual interface for development and testing.
 - Confidence scores (displayed with bounding boxes)
 
 **Design:**
-- Vanilla HTML/CSS/JS (no external CDN)
-- Backdrop-filter blur, CSS Grid, glowing accents
-- Dark mode aware (respects `prefers-color-scheme`)
-- Responsive (works on desktop and tablet)
+- Styled as an industrial control-room monitor — nameplate header, instrument-style
+  telemetry gauges, bracket-cornered video viewport, ticker-style event log — rather
+  than a generic SaaS dashboard template.
+- Vanilla HTML/CSS/JS, system font stack only (no external CDN, works air-gapped).
+- Single dark theme by deliberate design (this is a monitoring surface meant to be
+  glanced at, like a CCTV control room, not a document that should follow OS light/dark).
+- Responsive (works on desktop and tablet).
+
+This dashboard is a **read-only demo/monitoring view** — it does not let you create or
+edit cameras/zones. Configuration is done via `config/cameras.yaml` (see
+[Zone & Rule Configuration](#zone--rule-configuration)). If you're building an app that
+lets end users configure zones through a UI, see `INTEGRATION.md`.
 
 ---
 
@@ -647,6 +655,8 @@ SELECT * FROM events;
 | `API_HOST` | `0.0.0.0` | IP | Bind address for Uvicorn |
 | `API_PORT` | `8000` | Int | Port for HTTP/WebSocket |
 | `LOG_LEVEL` | `info` | String | Logging verbosity (debug, info, warning, error, critical) |
+| `CORS_ORIGINS` | `http://localhost:8000` | Comma-separated list | Allowed browser origins for the API (add the admin/ERP app's origin here) |
+| `ADMIN_API_KEY` | *(unset)* | String | If set, required as `X-API-Key` on mutating config endpoints (create/update/delete camera, start/stop, config reload). Unset = open. See `INTEGRATION.md` |
 
 ### Setting Variables
 
@@ -862,10 +872,11 @@ uv run pytest tests/ --cov=vae --cov-report=term-missing
 
 ### Current Limitations
 
-1. **Single FFmpeg transport option** — All RTSP cameras must use the same transport (UDP/TCP). Per-camera config coming in v0.2.
-2. **No persistent credentials** — RTSP username/password must be in URL (not in secure vault).
+1. **Single FFmpeg transport option** — All RTSP cameras must use the same transport (UDP/TCP). Per-camera config coming in v0.2. (RTSP reconnects do use exponential backoff on failure, so a down camera no longer floods logs.)
+2. **No persistent credentials** — RTSP username/password must be in URL (not in secure vault). URLs are masked before being logged.
 3. **Single-machine deployment** — No built-in clustering or multi-node federation.
 4. **Requires local YOLO model** — Model must be downloaded before first run (no streaming inference).
+5. **Cameras/zones/rules are managed via API, not this dashboard** — `config/cameras.yaml` is still the on-disk source of truth, but it's created/updated through `POST`/`PUT`/`DELETE /api/v1/cameras` (with validation and hot-reload — changes to a running camera apply immediately, no restart needed). The `/ui/` debug dashboard here doesn't expose any of this; it's read-only. See `INTEGRATION.md` for the full API and the intended flow for an admin app that lets stakeholders configure zones.
 
 ### Planned Enhancements (Phase 9+)
 
@@ -883,9 +894,9 @@ uv run pytest tests/ --cov=vae --cov-report=term-missing
 
 For issues, questions, or contributions:
 
-1. Check `/home/mayaskara/.claude/plans/polymorphic-frolicking-pine.md` for implementation notes.
-2. Review `issues.txt` for known bugs and their status.
-3. Run tests locally before proposing changes.
+1. If you're building another application against this engine's API (e.g. an admin
+   UI for configuring cameras/zones), read `INTEGRATION.md` first.
+2. Run tests locally before proposing changes: `uv run pytest tests/ -v`.
 
 ---
 

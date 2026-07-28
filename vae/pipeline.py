@@ -2,6 +2,7 @@ import asyncio
 import cv2
 import numpy as np
 import logging
+import os
 from datetime import datetime, timezone
 import threading
 import time
@@ -44,7 +45,6 @@ class CameraPipeline:
         ]
         self.rule_engine = RuleEngine(self.rule_configs, zone_id_to_name)
 
-        import os
         model_path = os.getenv("YOLO_MODEL", "yolo11n.pt")
         conf = float(os.getenv("YOLO_CONFIDENCE", "0.4"))
         iou = float(os.getenv("YOLO_IOU", "0.45"))
@@ -52,6 +52,8 @@ class CameraPipeline:
         self.tracker = ByteTracker(model_or_path=model_path, confidence=conf, iou=iou, device=device)
 
         self._running_event = threading.Event()
+        self._stop_event = threading.Event()
+        self.source.set_stop_event(self._stop_event)
         self._thread = None
         self._latest_annotated_frame_bytes = None
         self._frame_lock = threading.Lock()
@@ -64,6 +66,7 @@ class CameraPipeline:
     async def start(self) -> None:
         if self.running:
             return
+        self._stop_event.clear()
         self._running_event.set()
         self._loop = asyncio.get_running_loop()
 
@@ -75,6 +78,7 @@ class CameraPipeline:
         if not self.running:
             return
         self._running_event.clear()
+        self._stop_event.set()
         if self._thread:
             await asyncio.to_thread(self._thread.join)
             self._thread = None

@@ -3,112 +3,105 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Video Analytics Dashboard</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+    <title>Video Analytics Engine</title>
     <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
-    <div class="glow-bg"></div>
-    <div class="container">
-        <header>
-            <div class="logo-section">
-                <div class="logo-glow"></div>
-                <div class="logo-icon"></div>
-                <h1>Video Analytics <span>Engine</span></h1>
-            </div>
-            <div class="system-status">
-                <div class="status-item">
-                    <span class="status-dot green"></span>
-                    <span class="status-label">System Active</span>
+    <div class="hud">
+        <header class="nameplate">
+            <div class="nameplate-id">
+                <span class="status-light" id="status-light"></span>
+                <div class="nameplate-text">
+                    <span class="nameplate-title">Video Analytics Engine</span>
+                    <span class="nameplate-sub">Zone &amp; Loitering Monitor</span>
                 </div>
-                <div class="status-item">
-                    <span class="device-badge">CPU Mode</span>
+            </div>
+            <div class="nameplate-readout">
+                <div class="readout-item">
+                    <span class="readout-label">Mode</span>
+                    <span class="readout-value" id="device-mode">CPU</span>
+                </div>
+                <div class="readout-divider"></div>
+                <div class="readout-item">
+                    <span class="readout-label">Local Time</span>
+                    <span class="readout-value" id="clock">--:--:--</span>
                 </div>
             </div>
         </header>
 
-        <div class="stats-row">
-            <div class="stat-card">
-                <div class="stat-icon events-icon"></div>
-                <div class="stat-info">
-                    <span class="stat-label">Total Events</span>
-                    <span class="stat-value" id="stat-total-events">0</span>
-                </div>
+        <section class="telemetry-strip">
+            <div class="gauge gauge-total">
+                <span class="gauge-label">Total Events</span>
+                <span class="gauge-value" id="stat-total-events">0</span>
             </div>
-            <div class="stat-card">
-                <div class="stat-icon enter-icon"></div>
-                <div class="stat-info">
-                    <span class="stat-label">Entries</span>
-                    <span class="stat-value" id="stat-entries">0</span>
-                </div>
+            <div class="gauge gauge-enter">
+                <span class="gauge-label">Zone Entries</span>
+                <span class="gauge-value" id="stat-entries">0</span>
             </div>
-            <div class="stat-card">
-                <div class="stat-icon exit-icon"></div>
-                <div class="stat-info">
-                    <span class="stat-label">Exits</span>
-                    <span class="stat-value" id="stat-exits">0</span>
-                </div>
+            <div class="gauge gauge-exit">
+                <span class="gauge-label">Zone Exits</span>
+                <span class="gauge-value" id="stat-exits">0</span>
             </div>
-            <div class="stat-card">
-                <div class="stat-icon loiter-icon"></div>
-                <div class="stat-info">
-                    <span class="stat-label">Loitering</span>
-                    <span class="stat-value" id="stat-loitering">0</span>
-                </div>
+            <div class="gauge gauge-loiter">
+                <span class="gauge-label">Loitering</span>
+                <span class="gauge-value" id="stat-loitering">0</span>
             </div>
-        </div>
+        </section>
 
         <main class="workspace">
-            <section class="left-panel">
-                <div class="panel-card live-feed-card">
-                    <div class="card-header">
-                        <h2>Live Stream</h2>
-                        <div class="cam-select-wrapper">
-                            <select id="camera-select">
-                                <option value="cam_01">Entrance (cam_01)</option>
-                            </select>
-                        </div>
+            <section class="panel viewport-panel">
+                <div class="panel-header">
+                    <h2>Live Viewport</h2>
+                    <div class="camera-picker">
+                        <label for="camera-select" class="sr-only">Camera</label>
+                        <select id="camera-select" disabled>
+                            <option value="">Loading cameras&hellip;</option>
+                        </select>
                     </div>
-                    <div class="video-container">
-                        <canvas id="video-canvas" width="640" height="480"></canvas>
-                        <div class="stream-placeholder" id="stream-placeholder">
-                            <div class="spinner"></div>
-                            <span>Waiting for video feed...</span>
-                        </div>
+                </div>
+
+                <div class="viewport">
+                    <span class="corner corner-tl"></span>
+                    <span class="corner corner-tr"></span>
+                    <span class="corner corner-bl"></span>
+                    <span class="corner corner-br"></span>
+                    <canvas id="video-canvas" width="640" height="480"></canvas>
+                    <div class="viewport-placeholder" id="stream-placeholder">
+                        <div class="spinner"></div>
+                        <span>Waiting for video feed&hellip;</span>
                     </div>
-                    <div class="controls-row">
-                        <button id="btn-start" class="btn btn-primary">Start Camera</button>
-                        <button id="btn-stop" class="btn btn-secondary">Stop Camera</button>
-                        <button id="btn-refresh" class="btn btn-icon" title="Refresh list">&#8635;</button>
+                    <div class="viewport-badge" id="rec-badge">
+                        <span class="rec-dot"></span>
+                        <span id="rec-label">OFFLINE</span>
                     </div>
+                </div>
+
+                <div class="viewport-legend">
+                    <span><i class="swatch swatch-zone-clear"></i>Zone clear</span>
+                    <span><i class="swatch swatch-zone-occupied"></i>Zone occupied</span>
+                    <span><i class="swatch swatch-track"></i>Tracked person</span>
+                </div>
+
+                <div class="controls-row">
+                    <button id="btn-start" class="btn btn-start">Start Camera</button>
+                    <button id="btn-stop" class="btn btn-stop">Stop Camera</button>
+                    <button id="btn-refresh" class="btn btn-ghost" title="Refresh camera list">Refresh</button>
                 </div>
             </section>
 
-            <section class="right-panel">
-                <div class="panel-card events-card">
-                    <div class="card-header">
-                        <h2>Real-time Events</h2>
-                        <span class="badge" id="event-count-badge">Live</span>
-                    </div>
-                    <div class="table-container">
-                        <table class="event-table">
-                            <thead>
-                                <tr>
-                                    <th>Timestamp</th>
-                                    <th>Event</th>
-                                    <th>Person ID</th>
-                                    <th>Zone</th>
-                                </tr>
-                            </thead>
-                            <tbody id="event-log-body">
-                                <tr class="empty-row">
-                                    <td colspan="4">No events recorded yet</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
+            <section class="panel log-panel">
+                <div class="panel-header">
+                    <h2>Event Log</h2>
+                    <span class="live-badge" id="event-count-badge">Live</span>
+                </div>
+                <div class="log-columns">
+                    <span>Time</span>
+                    <span>Event</span>
+                    <span>Person</span>
+                    <span>Zone</span>
+                </div>
+                <div class="log-body" id="event-log-body">
+                    <div class="log-empty">No events recorded yet</div>
                 </div>
             </section>
         </main>
